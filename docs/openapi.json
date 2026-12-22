@@ -1,0 +1,574 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Dependency Patch Priority & Exploit Risk API",
+    "description": "\n**Turn a package@version into one patch-priority score an AI agent or CI pipeline can act on.**\n\nDependency Patch Priority & Exploit Risk API combines three official keyless security sources —\n**OSV.dev advisories**, the **CISA KEV catalog** (exploited in the wild + known ransomware use) and\n**FIRST EPSS** (30-day exploit probability) — into a single **`patch_priority_score` (0–100)** with a\n`priority_band`, `action_required`, `fixed_versions` and a CI gate boolean.\n\n### What you get\n\n- **`patch_priority_score` (0–100)** + `priority_band` (`critical_patch_now` / `high` / `medium` / `low` / `none`)\n  with an auditable `risk_breakdown`:\n  `vuln_priority = min(100, cvss*4 + epss*30 + 25*in_cisa_kev + 15*known_ransomware_use)`\n  `patch_priority_score = min(100, round(top + 0.20 * sum(others)))`\n- **`in_cisa_kev`** / **`known_ransomware_use`** / **`max_epss`** / **`kev_count`** — exploit-intel flags per package.\n- **`fixed_versions`** + **`recommended_fixed_version`** — the lowest safe upgrade target to clear every matched advisory.\n- **`action_required`** (`PATCH_NOW` → `PATCH_THIS_SPRINT` → `SCHEDULE_PATCH` → `MONITOR` → `NO_ACTION`)\n  and **`ci_should_fail`** (boolean; `true` when `patch_priority_score >= ci_threshold`, default 75).\n- **`vulnerabilities[]`** — compact advisory list (GHSA/PYSEC duplicates sharing a CVE are merged) with CVSS, EPSS,\n  KEV details, fixed versions and per-vulnerability points.\n\n### Endpoints\n\n| Method | Path | operationId (MCP tool name) | Purpose |\n| --- | --- | --- | --- |\n| GET | `/health` | `health_check` | Liveness probe |\n| GET | `/` | `service_index` | Service metadata + endpoint list |\n| POST | `/v1/package-risk` | `package_patch_priority` | Patch priority score for one package@version |\n| POST | `/v1/batch-audit` | `batch_audit_dependencies` | Audit 1–50 dependencies in one call (CI gate summary) |\n| POST | `/v1/kev/check` | `kev_epss_exploit_check` | Check 1–100 CVE IDs against CISA KEV + EPSS |\n\n### Sources (all public, keyless, no login)\n\nOSV.dev (`api.osv.dev`), CISA KEV feed (`cisa.gov`, CISA BOD 22-01 / 26-04 catalog) and FIRST EPSS\n(`api.first.org`). Stateless: nothing is stored between calls.\n\n### Notes and honest limits\n\n- Informational risk scoring only — not a guarantee of exploitability and not a security review.\n- OSV.dev answers for an exact package name + ecosystem + version; ecosystem spellings follow OSV\n  (`PyPI`, `npm`, `Maven`, `Go`, `crates.io`, …).\n- CVSS: the official CVSS v3.0/v3.1 base score is computed from the OSV vector. When an advisory only ships a\n  CVSS v4 vector (not scored here) or no vector, the advisory severity label is mapped to a conservative\n  CVSS-equivalent and `cvss_source` says so.\n- `known_ransomware_use` comes from the CISA KEV field `knownRansomwareCampaignUse == \"Known\"`.\n- EPSS is a public model estimate of exploitation probability in the next 30 days; KPIs change daily.\n- Not affiliated with OSV.dev, CISA or FIRST.\n",
+    "contact": {
+      "name": "Dependency Patch Priority & Exploit Risk API"
+    },
+    "license": {
+      "name": "Commercial API - RapidAPI / API.market listing"
+    },
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current host (RapidAPI / API.market gateway or direct deployment)"
+    }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Service index",
+        "description": "Service metadata, version, endpoint list and usage notes.",
+        "operationId": "service_index",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Service Index"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Health check",
+        "description": "Liveness probe. Returns status, service name, version and the live source list.",
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Check"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/package-risk": {
+      "post": {
+        "tags": [
+          "patch-priority"
+        ],
+        "summary": "Patch priority score + exploit risk for one package@version",
+        "description": "Look up all vulnerabilities affecting an exact package@version (OSV.dev), enrich every CVE with CISA KEV (exploited in the wild, known ransomware use) and FIRST EPSS (30-day exploit probability), then return `patch_priority_score` (0–100), `priority_band` (`critical_patch_now` / `high` / `medium` / `low` / `none`), `action_required` (code + steps), `ci_should_fail`, `in_cisa_kev`, `known_ransomware_use`, `max_epss`, `fixed_versions`, `recommended_fixed_version`, the compact `vulnerabilities` list and an auditable `risk_breakdown`.",
+        "operationId": "package_patch_priority",
+        "parameters": [
+          {
+            "name": "X-RapidAPI-Proxy-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rapidapi-Proxy-Secret"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackageRiskRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Patch priority score, band, CI gate result, exploit intel, fixed versions, vulnerabilities and scoring breakdown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Package Patch Priority"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/batch-audit": {
+      "post": {
+        "tags": [
+          "patch-priority"
+        ],
+        "summary": "Audit 1–50 dependencies and get a CI gate summary",
+        "description": "Run the same patch-priority scoring for 1–50 dependencies (`items[]` with `ecosystem`, `package`, `version`, optional `label`). Returns per-item score, band, `ci_should_fail`, KEV/EPSS flags and `recommended_fixed_version`, plus a `summary` (band counts, worst package, `ci_should_fail` for the whole batch, packages to patch). Identical package queries inside one call are cached and shared; EPSS is fetched in one batched lookup.",
+        "operationId": "batch_audit_dependencies",
+        "parameters": [
+          {
+            "name": "X-RapidAPI-Proxy-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rapidapi-Proxy-Secret"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchAuditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-dependency results sorted by patch priority score, plus batch summary and source evidence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Batch Audit Dependencies"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/kev/check": {
+      "post": {
+        "tags": [
+          "exploit-intel"
+        ],
+        "summary": "Check 1–100 CVE IDs against CISA KEV + FIRST EPSS",
+        "description": "Given up to 100 CVE IDs (`cve_ids[]` or a comma-separated string), report for each whether it is in the CISA KEV catalog (`in_cisa_kev`), whether KEV flags known ransomware campaign use (`known_ransomware_use`), the KEV details (vendor, product, date added, due date, required action) and the FIRST EPSS 30-day exploit probability + percentile. Results are sorted KEV-first, then EPSS descending, with a `summary` of counts.",
+        "operationId": "kev_epss_exploit_check",
+        "parameters": [
+          {
+            "name": "X-RapidAPI-Proxy-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rapidapi-Proxy-Secret"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KevCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-CVE KEV membership, ransomware flag, KEV details, EPSS score and summary counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Kev Epss Exploit Check"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BatchAuditRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchItem"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items",
+            "description": "1–50 dependencies (`ecosystem`, `package`, `version`, optional `label`)."
+          },
+          "ci_threshold": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Ci Threshold",
+            "description": "Score at or above which a package (and the batch) reports `ci_should_fail: true`. Default 75.",
+            "default": 75
+          },
+          "include_vulnerabilities": {
+            "type": "boolean",
+            "title": "Include Vulnerabilities",
+            "description": "Include compact per-vulnerability lists in each result.",
+            "default": false
+          },
+          "max_vulnerabilities": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Max Vulnerabilities",
+            "description": "Vulnerabilities returned per item when `include_vulnerabilities` is true.",
+            "default": 3
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "BatchAuditRequest",
+        "examples": [
+          {
+            "summary": "Audit 4 dependencies and fail CI when any package scores 75+",
+            "value": {
+              "ci_threshold": 75,
+              "items": [
+                {
+                  "ecosystem": "npm",
+                  "label": "frontend",
+                  "package": "lodash",
+                  "version": "4.17.15"
+                },
+                {
+                  "ecosystem": "Maven",
+                  "label": "api",
+                  "package": "org.apache.logging.log4j:log4j-core",
+                  "version": "2.14.1"
+                },
+                {
+                  "ecosystem": "PyPI",
+                  "label": "legacy-bot",
+                  "package": "requests",
+                  "version": "2.19.0"
+                },
+                {
+                  "ecosystem": "npm",
+                  "label": "ui-utils",
+                  "package": "left-pad",
+                  "version": "1.3.0"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "BatchItem": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label",
+            "description": "Your own identifier for this dependency (e.g. `frontend/package.json`), echoed back."
+          },
+          "ecosystem": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Ecosystem",
+            "description": "Package ecosystem (case-insensitive): npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Packagist, Pub, Hex, SwiftURL, ConanCenter, GitHub Actions, Debian, Alpine, Ubuntu."
+          },
+          "package": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Package",
+            "description": "Package name."
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Version",
+            "description": "Installed version."
+          }
+        },
+        "type": "object",
+        "required": [
+          "ecosystem",
+          "package",
+          "version"
+        ],
+        "title": "BatchItem"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "KevCheckRequest": {
+        "properties": {
+          "cve_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Cve Ids",
+            "description": "1–100 CVE IDs (`CVE-YYYY-NNNN`). A comma-separated string is also accepted."
+          },
+          "include_epss": {
+            "type": "boolean",
+            "title": "Include Epss",
+            "description": "Also attach the FIRST EPSS 30-day exploit probability and percentile.",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "cve_ids"
+        ],
+        "title": "KevCheckRequest",
+        "examples": [
+          {
+            "summary": "Check 4 CVEs against CISA KEV + EPSS",
+            "value": {
+              "cve_ids": [
+                "CVE-2021-44228",
+                "CVE-2023-44487",
+                "CVE-2024-23897",
+                "CVE-2020-28500"
+              ]
+            }
+          },
+          {
+            "summary": "Comma-separated string is accepted too",
+            "value": {
+              "cve_ids": "CVE-2021-44228, CVE-2023-44487",
+              "include_epss": true
+            }
+          }
+        ]
+      },
+      "PackageRiskRequest": {
+        "properties": {
+          "ecosystem": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Ecosystem",
+            "description": "Package ecosystem (case-insensitive): npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Packagist, Pub, Hex, SwiftURL, ConanCenter, GitHub Actions, Debian, Alpine, Ubuntu."
+          },
+          "package": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Package",
+            "description": "Package name exactly as the ecosystem expects (e.g. `lodash`, `flask`, `org.apache.logging.log4j:log4j-core`)."
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Version",
+            "description": "Exact installed version to audit (e.g. `4.17.15`, `2.14.1`)."
+          },
+          "ci_threshold": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Ci Threshold",
+            "description": "`patch_priority_score` at or above which `ci_should_fail` is `true`. Default 75 (= critical_patch_now).",
+            "default": 75
+          },
+          "include_vulnerabilities": {
+            "type": "boolean",
+            "title": "Include Vulnerabilities",
+            "description": "Include the compact per-vulnerability list (sorted by priority_score).",
+            "default": true
+          },
+          "max_vulnerabilities": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Max Vulnerabilities",
+            "description": "Maximum vulnerabilities to return (default 20). Scoring always uses all of them.",
+            "default": 20
+          }
+        },
+        "type": "object",
+        "required": [
+          "ecosystem",
+          "package",
+          "version"
+        ],
+        "title": "PackageRiskRequest",
+        "examples": [
+          {
+            "summary": "npm package with known CVEs (lodash 4.17.15)",
+            "value": {
+              "ecosystem": "npm",
+              "package": "lodash",
+              "version": "4.17.15"
+            }
+          },
+          {
+            "summary": "Known-exploited CVE + ransomware flag (Log4Shell, Maven log4j-core 2.14.1)",
+            "value": {
+              "ci_threshold": 75,
+              "ecosystem": "Maven",
+              "package": "org.apache.logging.log4j:log4j-core",
+              "version": "2.14.1"
+            }
+          },
+          {
+            "summary": "PyPI package, compact response without the vulnerability list",
+            "value": {
+              "ecosystem": "PyPI",
+              "include_vulnerabilities": false,
+              "package": "requests",
+              "version": "2.19.0"
+            }
+          }
+        ]
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "health",
+      "description": "Liveness and service info"
+    },
+    {
+      "name": "patch-priority",
+      "description": "Dependency patch priority scoring and batch CI audit"
+    },
+    {
+      "name": "exploit-intel",
+      "description": "CISA KEV + FIRST EPSS exploit intelligence lookup"
+    }
+  ]
+}

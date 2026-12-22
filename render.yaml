@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: dependency-patch-priority-api
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.6
+      # Set this in the Render dashboard after creating the service, then paste the
+      # same value into RapidAPI's "Secret Headers" (X-RapidAPI-Proxy-Secret).
+      # Leaving it unset disables the gateway check.
+      - key: RAPIDAPI_PROXY_SECRET
+        sync: false
+      # In-process cache for OSV.dev query responses (seconds). 0 disables.
+      - key: CACHE_TTL_SECONDS
+        value: "300"
+      # CISA KEV catalog cache (seconds). The catalog updates a few times a week.
+      - key: KEV_CACHE_TTL_SECONDS
+        value: "21600"
+      # FIRST EPSS per-CVE cache (seconds). EPSS scores update daily.
+      - key: EPSS_CACHE_TTL_SECONDS
+        value: "3600"

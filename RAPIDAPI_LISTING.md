@@ -11,7 +11,7 @@ Copy-paste copy for the RapidAPI Hub listing form. Everything below is English (
 | **One-line summary** | Score any package@version for patch urgency (OSV + CISA KEV + EPSS) — 0–100 score, fixed version, CI gate |
 | **Category** | Developer Tools → Security (secondary: Data) |
 | **Tags / keywords** | dependency, vulnerability, patch priority, osv, cisa kev, epss, exploit, cvss, supply chain, devsecops, ci cd, mcp |
-| **Base URL** | `https://dependency-patch-priority-api.onrender.com` (replace with your Render URL) |
+| **Base URL** | `https://dependency-patch-priority-api.onrender.com` |
 | **OpenAPI import** | Upload `docs/openapi.json` (RapidAPI → Add API → Import OpenAPI) |
 | **Auth** | API Key (RapidAPI managed: `X-RapidAPI-Key` + `X-RapidAPI-Host`) |
 | **Proxy secret** | Optional `X-RapidAPI-Proxy-Secret` (set `RAPIDAPI_PROXY_SECRET` on the server and the same value in RapidAPI's Secret Headers) |

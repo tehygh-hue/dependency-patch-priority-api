@@ -1,5 +1,7 @@
 # API.market Listing — Dependency Patch Priority & Exploit Risk API
 
+> Status (2026-12-25): submitted to API.market — **In Review** (re-submitted 2026-12-24). Active plans: **Free trial** $0 · 50 calls / 7 days (HARD) · **Pro** $19/mo · 1,000 · **Ultra** $49/mo · 5,000. Live health: https://dependency-patch-priority-api.onrender.com/health · Catalog: https://tehygh-hue.github.io/b2b-api-mcp-hub/#dependency-patch-priority
+
 English listing copy for API.market (20% fee, same-day payout, auto-generated MCP endpoint from OpenAPI).
 
 ## Listing fields
@@ -75,7 +77,7 @@ Every response is a self-describing JSON envelope: `api_version`, `service`, `en
 
 | Plan | Price | Quota | Notes |
 | --- | --- | --- | --- |
-| **Free** | $0 / mo | 20 requests / month | Evaluation, single package checks |
+| **Free trial** | $0 | 50 calls / 7 days (HARD) | Evaluation, single package checks |
 | **Pro** | $19 / mo | 1,000 requests / month | Teams / repos (1 batch call audits 50 packages) |
 | **Ultra** | $49 / mo | 5,000 requests / month | Security teams / release-gate automation |
 
@@ -234,7 +236,7 @@ ci_should_fail = patch_priority_score >= ci_threshold (default 75)
 2. In API.market dashboard: **Create API → Import from OpenAPI** and upload `docs/openapi.json` (or paste the deployed `/openapi.json`).
 3. Set base URL to `https://<service>` and configure auth as API.market requires.
 4. Check that API.market auto-generated the MCP endpoint and exposes the 4 tools (`health_check`, `package_patch_priority`, `batch_audit_dependencies`, `kev_epss_exploit_check`).
-5. Create the plans (Free 20/mo · Pro $19 1,000/mo · Ultra $49 5,000/mo).
+5. Create the plans (Free trial $0 · 50 calls / 7 days HARD limit · Pro $19 1,000/mo · Ultra $49 5,000/mo).
 6. Test an end-to-end call through the marketplace and through the MCP endpoint.
 
 ## Notes

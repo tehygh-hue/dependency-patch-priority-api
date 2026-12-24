@@ -51,6 +51,7 @@ OSV_LODASH = _load("osv_lodash_4.17.15.json")
 OSV_LOG4J = _load("osv_log4j_core_2.14.1.json")
 OSV_REQUESTS = _load("osv_requests_2.19.0.json")
 OSV_CLEAN = _load("osv_clean_left_pad_1.3.0.json")
+OSV_DEBIAN_GLIBC_12 = _load("osv_debian_glibc_12.json")
 EPSS_SAMPLE = _load("epss_sample.json")
 KEV_SAMPLE = _load("kev_sample.json")
 
@@ -59,6 +60,7 @@ OSV_FIXTURES: dict[tuple[str, str, str], Any] = {
     ("maven", "org.apache.logging.log4j:log4j-core", "2.14.1"): OSV_LOG4J,
     ("pypi", "requests", "2.19.0"): OSV_REQUESTS,
     ("npm", "left-pad", "1.3.0"): OSV_CLEAN,
+    ("debian:12", "glibc", "2.36-9+deb12u4"): OSV_DEBIAN_GLIBC_12,
 }
 
 BATCH_BODY = {
@@ -940,3 +942,81 @@ def test_live_health_and_errors():
         assert c.get("/health").json()["status"] == "ok"
         assert c.post("/v1/package-risk", json={}).status_code == 422
         assert c.post("/v1/kev/check", json={"cve_ids": ["nope"]}).status_code == 422
+
+
+# --------------------------------------------------------------------------- #
+# reviewer fixes (2026-12-24): distro CVE/KEV/EPSS, release matching, lowest safe fix, version 422
+# --------------------------------------------------------------------------- #
+
+def test_reviewer_distro_cve_from_upstream_and_id():
+    raw = OSV_DEBIAN_GLIBC_12["vulns"]
+    merged12 = merge_advisories(raw, "Debian", "glibc", "12")
+    assert len(merged12) == 2
+    tunables = next(m for m in merged12 if m["id"] == "DEBIAN-CVE-2023-4911")
+    assert tunables["cve_ids"] == ["CVE-2023-4911"]
+    assert tunables["fixed_versions"] == ["2.36-9+deb12u3"]
+    by_id = next(m for m in merged12 if m["id"] == "DEBIAN-CVE-2021-44228")
+    assert by_id["cve_ids"] == ["CVE-2021-44228"]
+    assert by_id["fixed_versions"] == ["2.36-9+deb12u5"]
+    # Debian 11 only has the second record's Debian:11 range — CVE-2023-4911 must not appear
+    merged11 = merge_advisories(raw, "Debian", "glibc", "11")
+    assert [m["id"] for m in merged11] == ["DEBIAN-CVE-2021-44228"]
+    assert merged11[0]["fixed_versions"] == ["2.31-13+deb11u1"]
+
+
+def test_reviewer_recommended_version_is_lowest_safe_per_branch():
+    from app.scoring import recommend_fixed_version
+
+    django_like = [
+        {"fixed_versions": ["4.2.28", "5.2.11", "6.0.2"]},
+        {"fixed_versions": ["5.2.16", "6.0.7"]},          # no 4.2 fix -> 4.2 branch is not safe
+        {"fixed_versions": ["5.2.19", "6.0.10", "6.1.3"]},
+        {"fixed_versions": ["4.2.30", "5.2.13", "6.0.4"]},
+    ]
+    assert recommend_fixed_version("4.2.0", django_like, "PyPI") == "5.2.19"
+    # an advisory fixed only below the target branch does not block that branch
+    lodash_like = [
+        {"fixed_versions": ["4.17.19"]},
+        {"fixed_versions": ["4.17.23"]},
+        {"fixed_versions": ["4.18.0"]},
+    ]
+    assert recommend_fixed_version("4.17.15", lodash_like, "npm") == "4.18.0"
+
+
+def test_reviewer_debian_release_matching_endpoint(client: TestClient):
+    j = _post_package(client, ecosystem="Debian:12", package="glibc", version="2.36-9+deb12u4")
+    assert j["query"]["ecosystem"] == "Debian"
+    assert j["query"]["release"] == "12"
+    cves = {c for v in j["vulnerabilities"] for c in v["cve_ids"]}
+    assert "CVE-2023-4911" in cves
+    # CVE from the ID itself is checked against KEV (CVE-2021-44228 is in the KEV sample)
+    assert j["in_cisa_kev"] is True
+    assert j["evidence"]["unique_cves"] >= 2
+    # fixed versions only from Debian:12 ranges (the Debian:11 fix must not leak in)
+    assert "2.36-9+deb12u3" in j["fixed_versions"]
+    assert "2.31-13+deb11u1" not in j["fixed_versions"]
+    assert j["recommended_fixed_version"] == "2.36-9+deb12u5"
+
+
+def test_reviewer_debian_release_inferred_from_version(client: TestClient):
+    j = _post_package(client, ecosystem="Debian", package="glibc", version="2.36-9+deb12u4")
+    assert j["query"]["release"] == "12"
+    assert j["recommended_fixed_version"] == "2.36-9+deb12u5"
+
+
+def test_reviewer_invalid_version_returns_422(client: TestClient, fake: FakeSources):
+    r = client.post("/v1/package-risk", json={"ecosystem": "npm", "package": "lodash", "version": "banana"})
+    assert r.status_code == 422
+    assert "version" in r.json()["detail"].lower()
+    r = client.post("/v1/package-risk", json={"ecosystem": "Debian:12", "package": "glibc", "version": "banana"})
+    assert r.status_code == 422
+    r = client.post("/v1/batch-audit", json={"items": [{"ecosystem": "PyPI", "package": "Django", "version": "banana"}]})
+    assert r.status_code == 422
+    assert fake.calls == []  # rejected before any upstream call
+
+
+def test_reviewer_distro_without_release_returns_422(client: TestClient, fake: FakeSources):
+    r = client.post("/v1/package-risk", json={"ecosystem": "Alpine", "package": "openssl", "version": "3.1.4-r5"})
+    assert r.status_code == 422
+    assert "release" in r.json()["detail"].lower()
+    assert fake.calls == []

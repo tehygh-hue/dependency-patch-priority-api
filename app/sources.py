@@ -115,13 +115,14 @@ class SourceClient:
     # ------------------------------------------------------------------ #
     # OSV.dev — vulnerabilities affecting one package@version
     # ------------------------------------------------------------------ #
-    def osv_query(self, ecosystem: str, name: str, version: str) -> list[dict[str, Any]]:
-        key = ("osv", ecosystem.lower(), name.lower(), version)
+    def osv_query(self, ecosystem: str, name: str, version: str, release: str | None = None) -> list[dict[str, Any]]:
+        osv_eco = f"{ecosystem}:{release}" if (release and ":" not in ecosystem and ecosystem in ("Debian", "Ubuntu", "Alpine")) else ecosystem
+        key = ("osv", osv_eco.lower(), name.lower(), version)
         cached = self.cache.get(key)
         if cached is not _MISSING:
             return cached
 
-        payload = {"package": {"name": name, "ecosystem": ecosystem}, "version": version}
+        payload = {"package": {"name": name, "ecosystem": osv_eco}, "version": version}
         try:
             resp = self.http.post(OSV_QUERY_URL, json=payload)
         except httpx.HTTPError as exc:
@@ -130,7 +131,7 @@ class SourceClient:
 
         if resp.status_code == 400:
             raise UpstreamInputError(
-                f"OSV.dev rejected the query for {ecosystem} {name} {version}: {_short_error(resp)}"
+                f"OSV.dev rejected the query for {osv_eco} {name} {version}: {_short_error(resp)}"
             )
         if resp.status_code == 404:
             vulns: list[dict[str, Any]] = []

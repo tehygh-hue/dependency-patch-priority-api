@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _ECOSYSTEM_HELP = (
     "Package ecosystem (case-insensitive): npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, "
-    "Packagist, Pub, Hex, SwiftURL, ConanCenter, GitHub Actions, Debian, Alpine, Ubuntu."
+    "Packagist, Pub, Hex, SwiftURL, ConanCenter, GitHub Actions, Debian, Alpine, Ubuntu. "
+    "Distro releases can be given in the ecosystem (`Debian:12`, `Ubuntu:22.04`, `Alpine:v3.19`) or in `release`."
 )
 
 
@@ -70,7 +71,12 @@ class PackageRiskRequest(BaseModel):
         max_length=200,
         description="Package name exactly as the ecosystem expects (e.g. `lodash`, `flask`, `org.apache.logging.log4j:log4j-core`).",
     )
-    version: str = Field(..., min_length=1, max_length=80, description="Exact installed version to audit (e.g. `4.17.15`, `2.14.1`).")
+    version: str = Field(..., min_length=1, max_length=80, description="Exact installed version to audit (e.g. `4.17.15`, `2.14.1`). Invalid version strings are rejected with HTTP 422.")
+    release: str | None = Field(
+        None,
+        max_length=40,
+        description="Distro release for Debian / Ubuntu / Alpine packages (e.g. `12`, `22.04`, `v3.19`), or pass a qualified ecosystem such as `Debian:12`. Required for distro packages when it cannot be inferred from the version.",
+    )
     ci_threshold: int = Field(
         75,
         ge=1,
@@ -93,6 +99,7 @@ class BatchItem(BaseModel):
     ecosystem: str = Field(..., min_length=1, max_length=60, description=_ECOSYSTEM_HELP)
     package: str = Field(..., min_length=1, max_length=200, description="Package name.")
     version: str = Field(..., min_length=1, max_length=80, description="Installed version.")
+    release: str | None = Field(None, max_length=40, description="Distro release for Debian / Ubuntu / Alpine packages (e.g. `12`, `22.04`, `v3.19`).")
 
     @field_validator("ecosystem", "package", "version", mode="before")
     @classmethod

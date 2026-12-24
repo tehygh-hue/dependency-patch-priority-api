@@ -43,7 +43,7 @@ Dependency Patch Priority & Exploit Risk API combines three official keyless sec
   `vuln_priority = min(100, cvss*4 + epss*30 + 25*in_cisa_kev + 15*known_ransomware_use)`
   `patch_priority_score = min(100, round(top + 0.20 * sum(others)))`
 - **`in_cisa_kev`** / **`known_ransomware_use`** / **`max_epss`** / **`kev_count`** — exploit-intel flags per package.
-- **`fixed_versions`** + **`recommended_fixed_version`** — the lowest safe upgrade target to clear every matched advisory.
+- **`fixed_versions`** + **`recommended_fixed_version`** — the lowest safe upgrade target to clear every matched advisory, chosen per major.minor release branch (e.g. Django 4.2.0 -> 5.2.19, not 6.1.3). For Debian / Ubuntu / Alpine pass the release (`ecosystem: "Debian:12"` or `release: "12"`); only that release's ranges and fixed versions are used. Invalid versions return HTTP 422.
 - **`action_required`** (`PATCH_NOW` → `PATCH_THIS_SPRINT` → `SCHEDULE_PATCH` → `MONITOR` → `NO_ACTION`)
   and **`ci_should_fail`** (boolean; `true` when `patch_priority_score >= ci_threshold`, default 75).
 - **`vulnerabilities[]`** — compact advisory list (GHSA/PYSEC duplicates sharing a CVE are merged) with CVSS, EPSS,
@@ -73,6 +73,7 @@ OSV.dev (`api.osv.dev`), CISA KEV feed (`cisa.gov`, CISA BOD 22-01 / 26-04 catal
   CVSS v4 vector (not scored here) or no vector, the advisory severity label is mapped to a conservative
   CVSS-equivalent and `cvss_source` says so.
 - `known_ransomware_use` comes from the CISA KEV field `knownRansomwareCampaignUse == "Known"`.
+- CVE IDs for Debian / Ubuntu / Alpine advisories are read from the OSV `upstream` field (and from the advisory ID such as `DEBIAN-CVE-2023-4911`), so CISA KEV and EPSS apply to distro packages too.
 - EPSS is a public model estimate of exploitation probability in the next 30 days; KPIs change daily.
 - Not affiliated with OSV.dev, CISA or FIRST.
 """
@@ -222,6 +223,7 @@ def package_risk(
         ecosystem=request.ecosystem,
         package=request.package,
         version=request.version,
+        release=request.release,
         ci_threshold=request.ci_threshold,
         include_vulnerabilities=request.include_vulnerabilities,
         max_vulnerabilities=request.max_vulnerabilities,

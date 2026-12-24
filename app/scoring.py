@@ -68,6 +68,8 @@ _ECOSYSTEMS: dict[str, str] = {
     "alpine": "Alpine",
     "ubuntu": "Ubuntu",
 }
+_DISTRO_ECOSYSTEMS: frozenset[str] = frozenset({"Debian", "Ubuntu", "Alpine"})
+
 _ECOSYSTEM_ALIASES: dict[str, str] = {
     "python": "PyPI",
     "pip": "PyPI",
@@ -136,6 +138,31 @@ _ACTIONS: dict[str, dict[str, Any]] = {
 }
 
 _CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$")
+_CVE_FIND_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
+
+# Version syntax accepted per ecosystem (invalid versions are rejected with HTTP 422).
+_SEMVER_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+_VERSION_PATTERNS: dict[str, re.Pattern[str]] = {
+    "npm": _SEMVER_RE,
+    "crates.io": _SEMVER_RE,
+    "Pub": _SEMVER_RE,
+    "SwiftURL": _SEMVER_RE,
+    "PyPI": re.compile(
+        r"^\d+(?:\.\d+)*(?:[._-]?(?:a|b|rc|alpha|beta|c|pre|preview|post|rev|r|dev)\d*)*"
+        r"(?:\+[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?$",
+        re.IGNORECASE,
+    ),
+    "Go": re.compile(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$"),
+    "Maven": re.compile(r"^\d+(?:\.\d+)+(?:[-.][0-9A-Za-z_-]+)*$"),
+    "RubyGems": re.compile(r"^\d+(?:\.\d+)*(?:[.-][0-9A-Za-z]+)*$"),
+    "NuGet": re.compile(r"^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$"),
+    "Packagist": re.compile(r"^v?\d+(?:\.\d+)*(?:[-.][0-9A-Za-z.-]+)?$"),
+    "Hex": re.compile(r"^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$"),
+    "ConanCenter": re.compile(r"^\d+(?:\.\d+)*(?:[-.][0-9A-Za-z.-]+)?$"),
+    "GitHub Actions": re.compile(r"^v?\d+(?:\.\d+)*$"),
+}
+_DISTRO_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+~:_!-]*$")
+_GENERIC_VERSION_RE = re.compile(r"^v?\d[0-9A-Za-z.+~:_!-]*$")
 _TOKEN_RE = re.compile(r"\d+|[A-Za-z]+")
 _WS_RE = re.compile(r"\s+")
 
@@ -159,16 +186,66 @@ def round_half_up(value: float, digits: int = 0) -> float:
     return math.floor(value * factor + 0.5) / factor
 
 
-def normalize_ecosystem(value: Any, prefix: str = "") -> str:
+def split_ecosystem(value: Any, prefix: str = "") -> tuple[str, str]:
+    """Normalize ``Debian:12`` / ``Ubuntu:22.04`` / ``Alpine:v3.19`` into (canonical ecosystem, release)."""
     text = str(value or "").strip()
     if not text:
         raise InputError(f"{prefix}ecosystem is required.")
-    key = text.lower()
+    base, _, release = text.partition(":")
+    key = base.strip().lower()
     canonical = _ECOSYSTEMS.get(key) or _ECOSYSTEM_ALIASES.get(key)
     if canonical is None:
         supported = ", ".join(sorted(set(_ECOSYSTEMS.values())))
         raise InputError(f"{prefix}Unsupported ecosystem `{text}`. Supported: {supported}.")
+    return canonical, release.strip()
+
+
+def normalize_ecosystem(value: Any, prefix: str = "") -> str:
+    canonical, _release = split_ecosystem(value, prefix=prefix)
     return canonical
+
+
+def _normalize_release(ecosystem: str, release: str | None) -> str:
+    rel = str(release or "").strip()
+    if not rel:
+        return ""
+    if rel.lower().startswith(ecosystem.lower() + ":"):
+        rel = rel.split(":", 1)[1].strip()
+    if ecosystem == "Alpine" and rel and not rel.lower().startswith("v"):
+        rel = "v" + rel
+    return rel
+
+
+def _infer_release(ecosystem: str, version: str) -> str:
+    if ecosystem == "Debian":
+        m = re.search(r"\+deb(\d+)", version)
+        return m.group(1) if m else ""
+    if ecosystem == "Ubuntu":
+        m = re.search(r"ubuntu(\d+(?:\.\d+)?)", version, re.IGNORECASE)
+        return m.group(1) if m else ""
+    return ""
+
+
+def osv_ecosystem(ecosystem: str, release: str | None = "") -> str:
+    """Ecosystem string sent to OSV.dev: distro releases are part of the ecosystem name there."""
+    if ecosystem in _DISTRO_ECOSYSTEMS and release:
+        return f"{ecosystem}:{release}"
+    return ecosystem
+
+
+def validate_version(ecosystem: str, version: str, prefix: str = "") -> None:
+    """Reject version strings that are not valid for the ecosystem (HTTP 422)."""
+    v = str(version or "").strip()
+    if ecosystem in _DISTRO_ECOSYSTEMS:
+        ok = bool(_DISTRO_VERSION_RE.match(v))
+    else:
+        rx = _VERSION_PATTERNS.get(ecosystem) or _GENERIC_VERSION_RE
+        ok = bool(rx.match(v))
+    if not ok:
+        raise InputError(
+            f"{prefix}version `{v}` is not a valid {ecosystem} version"
+            + (" (for example `4.17.15`)." if ecosystem not in _DISTRO_ECOSYSTEMS else " (must start with a digit, e.g. `2.31-13+deb11u5`).")
+        )
 
 
 def version_key(version: str) -> tuple:
@@ -237,6 +314,11 @@ def scoring_model() -> dict[str, Any]:
             "low": "1-24",
             "none": "0",
         },
+        "recommended_fixed_version": (
+            "lowest safe upgrade target that clears every matched advisory, chosen per major.minor release "
+            "branch (a newer branch is used only when the current branch has no fix for an advisory); "
+            "for Debian/Ubuntu/Alpine only the requested release is matched"
+        ),
         "cvss_source_fallbacks": {
             "cvss_v3_vector": "official CVSS v3.0 / v3.1 base score computed from the vector",
             "database_specific_severity": (
@@ -278,20 +360,53 @@ def extract_cvss(vuln: dict[str, Any]) -> dict[str, Any]:
     return {"cvss_score": None, "cvss_vector": None, "cvss_source": None}
 
 
-def collect_fixed_versions(vuln: dict[str, Any], ecosystem: str, package: str) -> list[str]:
-    """Fixed versions published in OSV affected ranges for this package (GIT hashes skipped)."""
+def _affected_ecosystem_matches(pe: str, ecosystem: str, release: str | None) -> bool:
+    """Does an affected[].package.ecosystem belong to the requested ecosystem (and distro release)?"""
+    pe_l = str(pe or "").lower()
     eco_l = ecosystem.lower()
-    pkg_l = package.lower()
+    if not pe_l:
+        return True
+    if ecosystem in _DISTRO_ECOSYSTEMS:
+        if not release:
+            return pe_l == eco_l or pe_l.startswith(eco_l + ":")
+        rel_l = str(release).lower()
+        prefix = f"{eco_l}:{rel_l}"
+        return pe_l == prefix or pe_l.startswith(prefix + ":")
+    return pe_l == eco_l
+
+
+def _affected_matches(aff: dict[str, Any], ecosystem: str, package: str, release: str | None) -> bool:
+    pkg = aff.get("package") or {}
+    pe = str(pkg.get("ecosystem") or "")
+    pn = str(pkg.get("name") or "").lower()
+    if pn and pn != package.lower():
+        return False
+    return _affected_ecosystem_matches(pe, ecosystem, release)
+
+
+def _cve_ids_of(vuln: dict[str, Any]) -> list[str]:
+    """CVE IDs from aliases, the OSV `upstream` field, or the ID itself (DEBIAN-CVE-…, UBUNTU-CVE-…)."""
+    ids: set[str] = set()
+    for src in (vuln.get("aliases") or [], vuln.get("upstream") or []):
+        if isinstance(src, str):
+            src = [src]
+        for a in src or []:
+            for m in _CVE_FIND_RE.finditer(str(a)):
+                ids.add(m.group(0).upper())
+    for m in _CVE_FIND_RE.finditer(str(vuln.get("id") or "")):
+        ids.add(m.group(0).upper())
+    return sorted(ids)
+
+
+def collect_fixed_versions(
+    vuln: dict[str, Any], ecosystem: str, package: str, release: str | None = None
+) -> list[str]:
+    """Fixed versions published in OSV affected ranges for this package/release (GIT hashes skipped)."""
     out: set[str] = set()
     for aff in vuln.get("affected") or []:
         if not isinstance(aff, dict):
             continue
-        pkg = aff.get("package") or {}
-        pe = str(pkg.get("ecosystem") or "").lower()
-        pn = str(pkg.get("name") or "").lower()
-        if pe and pe != eco_l:
-            continue
-        if pn and pn != pkg_l:
+        if not _affected_matches(aff, ecosystem, package, release):
             continue
         for rng in aff.get("ranges") or []:
             if not isinstance(rng, dict):
@@ -318,17 +433,36 @@ def _pick_primary(group: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def merge_advisories(
-    raw_vulns: list[dict[str, Any]], ecosystem: str, package: str
+    raw_vulns: list[dict[str, Any]], ecosystem: str, package: str, release: str | None = None
 ) -> list[dict[str, Any]]:
-    """Group OSV records that describe the same vulnerability (by CVE alias) and merge them."""
+    """Group OSV records that describe the same vulnerability (by CVE) and merge them.
+
+    For distro ecosystems only the affected entries for the requested release (and package) are used,
+    so a Debian:12 record is never matched to a Debian 11 version and its fixed version comes from
+    that release's range.
+    """
+    if ecosystem in _DISTRO_ECOSYSTEMS:
+        scoped: list[dict[str, Any]] = []
+        for vuln in raw_vulns:
+            if not isinstance(vuln, dict) or not vuln.get("id"):
+                continue
+            affs = [
+                a for a in (vuln.get("affected") or [])
+                if isinstance(a, dict) and _affected_matches(a, ecosystem, package, release)
+            ]
+            if not affs:
+                continue
+            v2 = dict(vuln)
+            v2["affected"] = affs
+            scoped.append(v2)
+        raw_vulns = scoped
+
     groups: dict[str, list[dict[str, Any]]] = {}
     order: list[str] = []
     for vuln in raw_vulns:
         if not isinstance(vuln, dict) or not vuln.get("id"):
             continue
-        cves = sorted(
-            {str(a).upper() for a in (vuln.get("aliases") or []) if str(a).upper().startswith("CVE-")}
-        )
+        cves = _cve_ids_of(vuln)
         key = cves[0] if cves else str(vuln["id"])
         if key not in groups:
             groups[key] = []
@@ -340,9 +474,7 @@ def merge_advisories(
         group = groups[key]
         primary = _pick_primary(group)
         ids = sorted({str(v.get("id")) for v in group if v.get("id")})
-        cves = sorted(
-            {str(a).upper() for v in group for a in (v.get("aliases") or []) if str(a).upper().startswith("CVE-")}
-        )
+        cves = sorted({c for v in group for c in _cve_ids_of(v)})
         aliases = sorted({str(a) for v in group for a in (v.get("aliases") or [])})
 
         best_cv: dict[str, Any] = {"cvss_score": None, "cvss_vector": None, "cvss_source": None}
@@ -364,7 +496,7 @@ def merge_advisories(
             label = severity_from_cvss(best_cv["cvss_score"])
 
         fixed = sorted(
-            {f for v in group for f in collect_fixed_versions(v, ecosystem, package)},
+            {f for v in group for f in collect_fixed_versions(v, ecosystem, package, release)},
             key=version_key,
         )
         summary = next((str(v.get("summary")).strip() for v in [primary] + group if v.get("summary")), "")
@@ -514,6 +646,76 @@ def public_advisory(a: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Core orchestration
 # --------------------------------------------------------------------------- #
+def _branch_of(version: str) -> tuple[int, int] | None:
+    nums: list[int] = []
+    for tk in _TOKEN_RE.findall(str(version)):
+        if tk.isdigit():
+            nums.append(int(tk))
+            if len(nums) == 2:
+                break
+        else:
+            break
+    if len(nums) >= 2:
+        return (nums[0], nums[1])
+    if len(nums) == 1:
+        return (nums[0], 0)
+    return None
+
+
+def recommend_fixed_version(current_version: str, advisories: list[dict[str, Any]], ecosystem: str) -> str | None:
+    """Lowest safe upgrade target that clears every advisory, per release branch.
+
+    ---
+    Semver-style ecosystems: every major.minor branch is scored separately. A branch is viable when
+    each advisory either has a fix inside that branch or was already fixed below the branch (so any
+    version of the branch includes the fix). The branch candidate is the highest of the per-advisory
+    first fixes; the lowest viable branch candidate wins (e.g. Django 4.2.0 -> 5.2.19, not 6.1.3).
+    Distro ecosystems: one release line, so the target is the highest of the per-advisory first fixes
+    for that release.
+    """
+    current_key = version_key(current_version)
+    fix_sets: list[list[str]] = []
+    for a in advisories:
+        fixes = [str(f) for f in (a.get("fixed_versions") or []) if version_key(str(f)) > current_key]
+        if not fixes:
+            return None
+        fix_sets.append(fixes)
+    if not fix_sets:
+        return None
+
+    if ecosystem in _DISTRO_ECOSYSTEMS:
+        return max((min(fixes, key=version_key) for fixes in fix_sets), key=version_key)
+
+    branch_bases: set[tuple[int, int]] = set()
+    for fixes in fix_sets:
+        for f in fixes:
+            b = _branch_of(f)
+            if b is not None:
+                branch_bases.add(b)
+
+    candidates: list[str] = []
+    for b in sorted(branch_bases):
+        base_key = version_key(f"{b[0]}.{b[1]}.0")
+        required: list[str] = []
+        viable = True
+        for fixes in fix_sets:
+            in_branch = [f for f in fixes if _branch_of(f) == b]
+            if in_branch:
+                required.append(min(in_branch, key=version_key))
+            elif all(version_key(f) < base_key for f in fixes):
+                continue  # already fixed before this branch (forward-included)
+            else:
+                viable = False
+                break
+        if viable and required:
+            candidates.append(max(required, key=version_key))
+    if candidates:
+        return min(candidates, key=version_key)
+    # No single branch clears every advisory: fall back to the highest fix overall.
+    all_fixes = [f for fixes in fix_sets for f in fixes]
+    return max(all_fixes, key=version_key)
+
+
 def _normalize_item(raw: dict[str, Any], index: int | None = None) -> dict[str, Any]:
     prefix = f"items[{index}]." if index is not None else ""
     eco_raw = str(raw.get("ecosystem") or "").strip()
@@ -533,11 +735,25 @@ def _normalize_item(raw: dict[str, Any], index: int | None = None) -> dict[str, 
         raise InputError(f"{prefix}package must not contain whitespace.")
     if _WS_RE.search(ver_raw):
         raise InputError(f"{prefix}version must not contain whitespace.")
-    ecosystem = normalize_ecosystem(eco_raw, prefix=prefix)
+    ecosystem, eco_release = split_ecosystem(eco_raw, prefix=prefix)
+    validate_version(ecosystem, ver_raw, prefix=prefix)
+    release = ""
+    if ecosystem in _DISTRO_ECOSYSTEMS:
+        raw_release = raw.get("release")
+        release = _normalize_release(ecosystem, str(raw_release) if raw_release is not None and str(raw_release).strip() else eco_release)
+        if not release:
+            release = _infer_release(ecosystem, ver_raw)
+        if not release:
+            hint = {"Debian": "Debian:12", "Ubuntu": "Ubuntu:22.04", "Alpine": "Alpine:v3.19"}[ecosystem]
+            raise InputError(
+                f"{prefix}release is required for {ecosystem} packages: pass `release` (for example \"12\") "
+                f"or put it in the ecosystem (for example `{hint}`)."
+            )
     label = raw.get("label")
     return {
         "label": (str(label).strip()[:80] if label is not None and str(label).strip() else None),
         "ecosystem": ecosystem,
+        "release": release or None,
         "package": pkg_raw,
         "version": ver_raw,
     }
@@ -590,7 +806,10 @@ def _evaluate_one(
     max_pct = max(pct_vals) if pct_vals else None
 
     fixed_all = sorted({f for a in advisories for f in a["fixed_versions"]}, key=version_key)
-    recommended = fixed_all[-1] if fixed_all else None
+    recommended = recommend_fixed_version(item["version"], advisories, item["ecosystem"]) if advisories else None
+    if recommended is None and fixed_all and advisories:
+        # one or more advisories have no fix yet: keep the highest known fix but say so
+        recommended = fixed_all[-1]
 
     if include_vulnerabilities and max_vulnerabilities > 0:
         vulns_out = [public_advisory(a) for a in advisories[:max_vulnerabilities]]
@@ -615,6 +834,7 @@ def _evaluate_one(
     return {
         "label": item.get("label"),
         "ecosystem": item["ecosystem"],
+        "release": item.get("release"),
         "package": item["package"],
         "version": item["version"],
         "purl": _first_purl(raw_vulns, item["package"]),
@@ -668,17 +888,19 @@ def analyze_packages(
     ]
 
     # 1. OSV.dev — one query per unique package@version (cached per key)
-    keys = list(dict.fromkeys((n["ecosystem"], n["package"], n["version"]) for n in normalized))
-    raw_by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    keys = list(
+        dict.fromkeys((n["ecosystem"], n.get("release") or "", n["package"], n["version"]) for n in normalized)
+    )
+    raw_by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     if len(keys) == 1:
-        raw_by_key[keys[0]] = sc.osv_query(*keys[0])
+        raw_by_key[keys[0]] = sc.osv_query(keys[0][0], keys[0][2], keys[0][3], keys[0][1] or None)
     else:
         with ThreadPoolExecutor(max_workers=min(4, len(keys))) as pool:
-            futures = {k: pool.submit(sc.osv_query, *k) for k in keys}
+            futures = {k: pool.submit(sc.osv_query, k[0], k[2], k[3], k[1] or None) for k in keys}
             for k in keys:
                 raw_by_key[k] = futures[k].result()
 
-    merged_by_key = {k: merge_advisories(raw_by_key[k], k[0], k[1]) for k in keys}
+    merged_by_key = {k: merge_advisories(raw_by_key[k], k[0], k[2], k[1] or None) for k in keys}
 
     # 2. CISA KEV catalog (shared; degrade gracefully when unavailable)
     sources_failed: list[str] = []
@@ -708,8 +930,8 @@ def analyze_packages(
     evaluations = [
         _evaluate_one(
             n,
-            raw_by_key[(n["ecosystem"], n["package"], n["version"])],
-            merged_by_key[(n["ecosystem"], n["package"], n["version"])],
+            raw_by_key[(n["ecosystem"], n.get("release") or "", n["package"], n["version"])],
+            merged_by_key[(n["ecosystem"], n.get("release") or "", n["package"], n["version"])],
             epss_map,
             kev_index,
             ci_threshold,
@@ -752,13 +974,14 @@ def package_risk_core(
     ecosystem: str,
     package: str,
     version: str,
+    release: str | None = None,
     ci_threshold: int = DEFAULT_CI_THRESHOLD,
     include_vulnerabilities: bool = True,
     max_vulnerabilities: int = 20,
 ) -> dict[str, Any]:
     evaluations, evidence = analyze_packages(
         sc,
-        [{"ecosystem": ecosystem, "package": package, "version": version}],
+        [{"ecosystem": ecosystem, "package": package, "version": version, "release": release}],
         ci_threshold=ci_threshold,
         max_vulnerabilities=max_vulnerabilities,
         include_vulnerabilities=include_vulnerabilities,
@@ -767,6 +990,7 @@ def package_risk_core(
     payload = {k: v for k, v in ev.items() if k != "label"}
     payload["query"] = {
         "ecosystem": ev["ecosystem"],
+        "release": ev.get("release"),
         "package": ev["package"],
         "version": ev["version"],
         "ci_threshold": ci_threshold,
@@ -782,6 +1006,7 @@ def _compact_result(ev: dict[str, Any], include_vulnerabilities: bool) -> dict[s
     item: dict[str, Any] = {
         "label": ev["label"],
         "ecosystem": ev["ecosystem"],
+        "release": ev.get("release"),
         "package": ev["package"],
         "version": ev["version"],
         "vulnerability_count": ev["vulnerability_count"],

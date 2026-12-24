@@ -1,0 +1,101 @@
+{
+ "vulns": [
+  {
+   "id": "DEBIAN-CVE-2023-4911",
+   "upstream": [
+    "CVE-2023-4911"
+   ],
+   "summary": "glibc ld.so buffer overflow (Looney Tunables)",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ],
+   "affected": [
+    {
+     "package": {
+      "name": "glibc",
+      "ecosystem": "Debian:12"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "2.36-9+deb12u3"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "glibc",
+      "ecosystem": "Debian:13"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "2.37-12"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEBIAN-CVE-2021-44228",
+   "summary": "synthetic Debian record whose CVE is only in the ID",
+   "affected": [
+    {
+     "package": {
+      "name": "glibc",
+      "ecosystem": "Debian:11"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "2.31-13+deb11u1"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "glibc",
+      "ecosystem": "Debian:12"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "2.36-9+deb12u5"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
